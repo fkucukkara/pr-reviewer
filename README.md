@@ -2,7 +2,7 @@
 
 An AI-powered code review web application for **GitHub** and **Azure DevOps** pull requests.
 
-Automatically analyzes only the changed lines (diff) across five engineering dimensions — Security, Performance, Scale, Reliability, and Maintainability — using the **GitHub Models API** or any OpenAI-compatible endpoint.
+Automatically analyzes only the changed lines (diff) across five engineering dimensions — Security, Performance, Scale, Reliability, and Maintainability — using the **GitHub Copilot API** or any OpenAI-compatible endpoint.
 
 ---
 
@@ -16,7 +16,7 @@ Automatically analyzes only the changed lines (diff) across five engineering dim
 - **Streaming progress** — Real-time SSE feed shows agent status as reviews complete
 - **Executive summary** — AI-generated markdown summary with key findings
 - **Copy report** — One-click copy of the full review as Markdown
-- **Flexible auth** — Use a GitHub PAT for GitHub PR access, and optionally reuse that same PAT for GitHub Models if it has Models read permission
+- **Flexible auth** — Use a GitHub PAT for GitHub PR access, and optionally reuse that same PAT for the GitHub Copilot API if your account has an active Copilot subscription
 
 ---
 
@@ -34,8 +34,8 @@ Automatically analyzes only the changed lines (diff) across five engineering dim
 └─────────────────────────┘        └──────────┬──────────────────┬────────────┘
                                               │                  │
                                     ┌─────────▼──────┐  ┌───────▼────────────┐
-                                    │  GitHub API    │  │  GitHub Models API  │
-                                    │  ADO REST API  │  │  (GPT-4o)          │
+                                    │  GitHub API    │  │  GitHub Copilot API  │
+                                    │  ADO REST API  │  │  (GPT-4o)           │
                                     └────────────────┘  └────────────────────┘
 ```
 
@@ -46,7 +46,7 @@ Automatically analyzes only the changed lines (diff) across five engineering dim
 - **Node.js 18+** (uses built-in `fetch` and `ReadableStream`)
 - **A GitHub PAT** for GitHub PR access
 - **Either**:
-   - a GitHub PAT with **Models read** permission for GitHub Models, or
+   - a GitHub PAT belonging to an account with an active **GitHub Copilot subscription** (used automatically for the Copilot API), or
    - an `OPENAI_API_KEY` for OpenAI / another compatible provider
 
 ---
@@ -69,22 +69,15 @@ CLIENT_ORIGIN=http://localhost:5173
 # Option A: use a dedicated AI key
 # OPENAI_API_KEY=<your-openai-or-compatible-key>
 
-# Option B: use a dedicated GitHub Models token
-# GITHUB_MODELS_TOKEN=<your-github-models-token>
-
-# Optional for GitHub Models or another OpenAI-compatible endpoint
-# OPENAI_BASE_URL=https://models.inference.ai.azure.com
+# Optional: override the AI endpoint (defaults to GitHub Copilot API when a GitHub PAT is used)
+# OPENAI_BASE_URL=https://api.githubcopilot.com
 
 AI_MODEL=gpt-4o
 ```
 
-If you do **not** set `OPENAI_API_KEY` or `GITHUB_MODELS_TOKEN`, the server will fall back to the GitHub PAT you enter in the UI.
+If you do **not** set `OPENAI_API_KEY`, the server will fall back to the GitHub PAT you enter in the UI.
 
-For that to work, the GitHub PAT must include:
-
-- repository read access for the PR you want to review
-- account access needed to validate the token
-- **Models read** permission (`user_models=read` for personal resources, or `organization_models=read` for org-owned access)
+For that to work, the GitHub PAT must belong to a GitHub account with an active **GitHub Copilot subscription**.
 
 > **Tip**: Generate a secure session secret with:
 > ```bash
@@ -117,7 +110,7 @@ Open [http://localhost:5173](http://localhost:5173) in your browser.
 2. **(Optional) Add Azure DevOps PAT** — Click the **ADO PAT** button and enter a Personal Access Token with **Code (Read)** scope if you want to review Azure DevOps PRs.
 3. **Paste a PR URL** and click **Review**.
 
-If you rely on the GitHub PAT for GitHub Models too, make sure that token also has **Models read** permission. Otherwise, reviews will fail with a 401 / "models permission is required" response.
+If you rely on the GitHub PAT for the Copilot API too, make sure that account has an active **GitHub Copilot subscription**. Otherwise, reviews will fail with a 401 error.
 
 ### Supported URL formats
 
@@ -207,7 +200,7 @@ pr-reviewer/
 1. **Authentication** — The user saves a GitHub PAT and/or Azure DevOps PAT in the current session.
 2. **PR Fetch** — The server calls the GitHub or ADO REST API using the stored token, collecting metadata and changed file diffs (up to 500 files).
 3. **Language Detection** — Files are grouped into language families (TypeScript, React, Angular, Python, C#, other) based on file extensions and import patterns.
-4. **Parallel Review** — One `FileReviewAgent` is spawned per language group. Each agent fans out to 5 concurrent category reviews using GitHub Models or another configured OpenAI-compatible provider.
+4. **Parallel Review** — One `FileReviewAgent` is spawned per language group. Each agent fans out to 5 concurrent category reviews using the GitHub Copilot API or another configured OpenAI-compatible provider.
 5. **SSE Streaming** — The server streams `AgentStatus` updates to the client in real-time as each agent completes.
 6. **Report Composition** — Findings are deduplicated, capped by severity, and rendered with an AI-generated executive summary.
 

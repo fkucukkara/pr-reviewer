@@ -7,7 +7,13 @@ import session from 'express-session';
 import { authRouter } from './routes/auth';
 import { reviewRouter } from './routes/review';
 
-const serverDir = path.resolve(__dirname, '..');
+// tsconfig rootDir is '..' so compiled output lands at server/dist/server/src/index.js.
+// In dev (ts-node-dev) __dirname = server/src — only 1 level up to reach server/.
+// In prod (compiled)   __dirname = server/dist/server/src — 3 levels up to reach server/.
+const isCompiled = path.normalize(__dirname).split(path.sep).includes('dist');
+const serverDir  = isCompiled
+  ? path.resolve(__dirname, '../../..')
+  : path.resolve(__dirname, '..');
 const repoRoot = path.resolve(serverDir, '..');
 
 for (const envPath of [

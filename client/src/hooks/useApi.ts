@@ -4,27 +4,14 @@ const BASE = '';
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
+export function loginWithGitHub(): void {
+  window.location.href = `${BASE}/auth/github`;
+}
+
 export async function fetchAuthStatus(): Promise<AuthStatus> {
   const res = await fetch(`${BASE}/auth/status`, { credentials: 'include' });
   if (!res.ok) throw new Error('Failed to fetch auth status.');
   return res.json() as Promise<AuthStatus>;
-}
-
-export async function setGitHubPat(pat: string): Promise<void> {
-  const res = await fetch(`${BASE}/auth/github-pat`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pat }),
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({})) as { error?: string };
-    throw new Error(body.error ?? 'Failed to save GitHub PAT.');
-  }
-}
-
-export async function clearGitHubPat(): Promise<void> {
-  await fetch(`${BASE}/auth/github-pat`, { method: 'DELETE', credentials: 'include' });
 }
 
 export async function setAdoPat(pat: string): Promise<void> {
@@ -62,7 +49,7 @@ export function startReview(
   adoPat: string | undefined,
   callbacks: ReviewCallbacks
 ): () => void {
-  let aborted = false;
+  const controller = new AbortController();
 
   const run = async () => {
     let response: Response;
@@ -72,15 +59,21 @@ export function startReview(
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url, adoPat }),
+        signal: controller.signal,
       });
     } catch (err) {
-      if (!aborted) callbacks.onError((err as Error).message);
+      // AbortError is expected when the user cancels — don't surface it as an error.
+      if ((err as Error).name !== 'AbortError') {
+        callbacks.onError((err as Error).message);
+      }
       return;
     }
 
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as { error?: string };
-      if (!aborted) callbacks.onError(body.error ?? `Request failed: ${response.status}`);
+      if (!controller.signal.aborted) {
+        callbacks.onError(body.error ?? `Request failed: ${response.status}`);
+      }
       return;
     }
 
@@ -91,8 +84,15 @@ export function startReview(
     let buffer = '';
 
     while (true) {
-      const { done, value } = await reader.read();
-      if (done || aborted) break;
+      let done: boolean;
+      let value: Uint8Array | undefined;
+      try {
+        ({ done, value } = await reader.read());
+      } catch {
+        // reader.read() rejects with AbortError when the signal fires mid-stream.
+        break;
+      }
+      if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -127,7 +127,5 @@ export function startReview(
 
   run();
 
-  return () => {
-    aborted = true;
-  };
+  return () => controller.abort();
 }

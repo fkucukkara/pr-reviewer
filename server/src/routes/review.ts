@@ -13,8 +13,6 @@ const parser = new PRParserService();
 const githubService = new GitHubPRService();
 const adoService = new ADOPRService();
 
-const GITHUB_MODELS_BASE_URL = 'https://models.inference.ai.azure.com';
-
 const LANGUAGE_LABELS: Record<Language, string> = {
   csharp: 'C# / .NET', python: 'Python', angular: 'Angular',
   react: 'React', typescript: 'TypeScript', javascript: 'JavaScript', other: 'Other',
@@ -24,21 +22,43 @@ function sendSSE(res: Response, event: SSEEvent) {
   res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
-function isGitHubToken(value: string): boolean {
-  return /^(github_pat_|ghp_|gho_|ghu_|ghs_|ghr_)/.test(value);
+// ─── AI config resolution ─────────────────────────────────────────────────────
+// GitHub Models (models.inference.ai.azure.com) and GitHub Copilot API
+// (api.githubcopilot.com) accept GitHub OAuth tokens directly.
+// When OPENAI_BASE_URL is not set and the token looks like a GitHub token,
+// the server automatically defaults to the Copilot API endpoint.
+
+const GITHUB_TOKEN_PREFIXES = ['ghu_', 'ghp_', 'github_pat_', 'gho_'];
+
+function isGitHubToken(token: string): boolean {
+  return GITHUB_TOKEN_PREFIXES.some(prefix => token.startsWith(prefix));
 }
 
-function resolveAiConfig(req: Request, body: ReviewRequest) {
+function resolveAiConfig(req: Request) {
   const envApiKey = process.env.OPENAI_API_KEY?.trim();
-  const githubModelsToken = process.env.GITHUB_MODELS_TOKEN?.trim();
-  const sessionGitHubToken = req.session.githubToken?.trim();
-  const requestGitHubToken = body.githubPat?.trim();
+  const sessionToken = req.session.githubToken?.trim();
+  const model = process.env.AI_MODEL?.trim() || 'gpt-4o';
 
-  const apiKey = envApiKey || githubModelsToken || sessionGitHubToken || requestGitHubToken || '';
-  const configuredBaseUrl = process.env.OPENAI_BASE_URL?.trim();
-  const baseURL = configuredBaseUrl || (apiKey && isGitHubToken(apiKey) ? GITHUB_MODELS_BASE_URL : undefined);
-  const model = process.env.AI_MODEL?.trim() || 'gpt-5';
+  let baseURL = process.env.OPENAI_BASE_URL?.trim() || undefined;
 
+  // Auto-detect: if no explicit base URL is configured and the winning token
+  // looks like a GitHub token, default to the GitHub Copilot API endpoint.
+  if (!baseURL) {
+    const candidateKey = envApiKey || sessionToken || '';
+    if (candidateKey && isGitHubToken(candidateKey)) {
+      baseURL = 'https://api.githubcopilot.com';
+    }
+  }
+
+  // GitHub-compatible endpoints accept GitHub tokens directly — prefer the
+  // live session token over a static env key for those endpoints.
+  if (baseURL?.includes('models.inference.ai.azure.com') || baseURL?.includes('githubcopilot.com')) {
+    const apiKey = sessionToken || envApiKey || '';
+    return { apiKey, baseURL, model };
+  }
+
+  // Standard OpenAI-compatible endpoint: prefer explicit API key.
+  const apiKey = envApiKey || sessionToken || '';
   return { apiKey, baseURL, model };
 }
 
@@ -58,8 +78,8 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
   }
 
   // Validate auth before starting the SSE stream
-  if (parsed.platform === 'github' && !req.session.githubToken && !body.githubPat) {
-    res.status(401).json({ error: 'GitHub PAT is required. Please configure it in the settings panel.' });
+  if (parsed.platform === 'github' && !req.session.githubToken) {
+    res.status(401).json({ error: 'Sign in with GitHub to review GitHub pull requests.' });
     return;
   }
   if (parsed.platform === 'ado' && !req.session.adoPat && !body.adoPat) {
@@ -83,8 +103,7 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
 
     let prInfo;
     if (parsed.platform === 'github') {
-      const githubToken = req.session.githubToken ?? body.githubPat!;
-      prInfo = await githubService.fetchPR(parsed, githubToken);
+      prInfo = await githubService.fetchPR(parsed, req.session.githubToken!);
     } else {
       const pat = req.session.adoPat ?? body.adoPat!;
       prInfo = await adoService.fetchPR(parsed, pat);
@@ -93,13 +112,13 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
     // 2. Review
     sendSSE(res, { type: 'stateChange', state: 'reviewing' });
 
-    const aiConfig = resolveAiConfig(req, body);
+    const aiConfig = resolveAiConfig(req);
 
     if (!aiConfig.apiKey) {
       sendSSE(res, {
         type: 'error',
         message:
-          'AI credentials are not configured. Set OPENAI_API_KEY or GITHUB_MODELS_TOKEN, or sign in with a GitHub PAT that can access both the repository and GitHub Models.',
+          'AI credentials are not configured. Sign in with GitHub — your OAuth token is used automatically for the Copilot API.',
       });
       res.end();
       return;

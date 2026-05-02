@@ -93,7 +93,7 @@ export class FileReviewAgent {
         /authentication/i.test(message)
       ) {
         throw new LMAccessError(
-          'Model access failed. If you are using a GitHub token for reviews, it must include Models read permission (user_models=read or organization_models=read). Otherwise, configure a valid OPENAI_API_KEY.'
+          'Model access failed. If you are using a GitHub PAT, ensure your account has an active GitHub Copilot subscription. Otherwise, configure a valid OPENAI_API_KEY.'
         );
       }
 
