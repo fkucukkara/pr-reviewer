@@ -1,0 +1,19 @@
+{
+  "name": "pr-reviewer",
+  "description": "AI-powered pull request reviewer for GitHub and Azure DevOps",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently --kill-others \"npm run dev --workspace=server\" \"npm run dev --workspace=client\"",
+    "build": "npm run build --workspace=server && npm run build --workspace=client",
+    "start": "npm run start --workspace=server"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "keywords": ["pr", "pull request", "code review", "github", "azure devops"]
+}
