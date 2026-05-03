@@ -16,7 +16,7 @@ interface Props {
 }
 
 const SEVERITIES: SeverityFilter[] = ['all', 'high', 'medium', 'low'];
-const CATEGORIES: CategoryFilter[] = ['all', 'security', 'performance', 'scale', 'reliability', 'maintainability'];
+const CATEGORIES: CategoryFilter[] = ['all', 'security', 'performance', 'scale', 'reliability', 'maintainability', 'correctness'];
 
 const CATEGORY_LABELS: Record<CategoryFilter, string> = {
   all: 'All',
@@ -25,6 +25,7 @@ const CATEGORY_LABELS: Record<CategoryFilter, string> = {
   scale: 'Scale',
   reliability: 'Reliability',
   maintainability: 'Maintainability',
+  correctness: 'Correctness',
 };
 
 const SEVERITY_EMOJIS: Record<SeverityFilter, string> = {
@@ -312,6 +313,7 @@ const CATEGORY_COLORS: Record<Category, string> = {
   scale: '#8b949e',
   reliability: '#58a6ff',
   maintainability: '#bc8cff',
+  correctness: '#3fb950',
 };
 
 function CategoryBadge({ category }: { category: Category }) {

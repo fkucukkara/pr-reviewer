@@ -23,6 +23,7 @@ const CATEGORIES: Category[] = [
   'scale',
   'reliability',
   'maintainability',
+  'correctness',
 ];
 
 const LANGUAGE_LABELS: Record<Language, string> = {
@@ -64,7 +65,7 @@ Use EXACTLY this schema — no extra fields:
 Severity guide:
 - high:   Immediate risk — security vuln, data loss, crash, or severe degradation
 - medium: Significant issue that should be addressed before merge
-- low:    Minor improvement or optional optimization
+- low:    Minor improvement, optional optimization, or content correctness (typos, grammar, misspellings)
 
 Return ONLY a valid JSON array. No markdown code fences, no preamble, no explanation outside the JSON.`;
 
@@ -169,8 +170,13 @@ export class FileReviewAgent {
       })
       .join('\n\n');
 
+    const categoryInstruction =
+      category === 'correctness'
+        ? `**CORRECTNESS** issues only — typos, misspellings, grammatical errors, factually wrong statements, broken or incorrect references, and inaccurate descriptions in any file type (code, markdown, config, comments)`
+        : `**${category.toUpperCase()}** issues only`;
+
     return `You are reviewing as a senior ${languageLabel} engineer.
-Review the following changed files for **${category.toUpperCase()}** issues only:
+Review the following changed files for ${categoryInstruction}:
 
 ${diffs}
 

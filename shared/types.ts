@@ -18,7 +18,8 @@ export type Category =
   | 'performance'
   | 'scale'
   | 'reliability'
-  | 'maintainability';
+  | 'maintainability'
+  | 'correctness';
 
 // ─── PR Data ─────────────────────────────────────────────────────────────────
 
