@@ -1,7 +1,11 @@
 {
   "permissions": {
     "allow": [
-      "Bash(node -e \"const p = require\\('path'\\); console.log\\(p.normalize\\('server/dist/server/src'\\).split\\(p.sep\\)\\); console.log\\(p.normalize\\('server/src'\\).split\\(p.sep\\)\\);\")"
+      "Bash(node -e \"const p = require\\('path'\\); console.log\\(p.normalize\\('server/dist/server/src'\\).split\\(p.sep\\)\\); console.log\\(p.normalize\\('server/src'\\).split\\(p.sep\\)\\);\")",
+      "Bash(Get-ChildItem -Path \"c:\\\\Users\\\\Fatih_Kucukkara\\\\source\\\\github\\\\PRReviewer\" -Recurse -Force)",
+      "Bash(Select-Object FullName)",
+      "Bash(npm install *)",
+      "Bash(npx tsc *)"
     ]
   }
 }

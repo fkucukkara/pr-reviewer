@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 import { type PRMetadata, type ReviewFinding, type Language, type AgentStatus } from '../../../shared/types';
 import { FileReviewAgent, LMAccessError } from './FileReviewAgent';
 
@@ -15,7 +15,7 @@ const LANGUAGE_LABELS: Record<Language, string> = {
 export class OrchestratorAgent {
   private readonly fileReviewAgent: FileReviewAgent;
 
-  constructor(client: OpenAI, model: string) {
+  constructor(client: Anthropic, model: string) {
     this.fileReviewAgent = new FileReviewAgent(client, model);
   }
 
@@ -46,6 +46,7 @@ export class OrchestratorAgent {
     }
 
     // Dispatch all language groups in parallel
+    let agentErrorCount = 0;
     const results = await Promise.all(
       languages.map(async (lang) => {
         onAgentUpdate({
@@ -70,6 +71,7 @@ export class OrchestratorAgent {
         } catch (err) {
           if ((err as Error).name === 'AbortError') throw err;
           if (err instanceof LMAccessError) throw err;
+          agentErrorCount++;
           console.error(`[OrchestratorAgent] Agent error for ${lang}:`, err);
           onAgentUpdate({
             language: lang,
@@ -83,7 +85,14 @@ export class OrchestratorAgent {
       })
     );
 
-    return results.flat();
+    const findings = results.flat();
+    if (findings.length === 0 && agentErrorCount > 0 && agentErrorCount === languages.length) {
+      throw new Error(
+        'The AI review failed — all agents encountered errors. ' +
+        'Verify your ANTHROPIC_API_KEY is correct and your network can reach api.anthropic.com.'
+      );
+    }
+    return findings;
   }
 
   private groupByLanguage(

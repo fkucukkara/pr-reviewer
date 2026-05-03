@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 import {
   type ChangedFile,
   type Category,
@@ -35,8 +35,41 @@ const LANGUAGE_LABELS: Record<Language, string> = {
   other: 'General',
 };
 
+// Static system prompt — shared across all category calls, eligible for prompt caching.
+const SYSTEM_PROMPT = `You are a senior engineer performing a pull request code review.
+
+══════════════════════════════════════════════════════════
+CRITICAL SCOPE RULES — STRICTLY ENFORCED:
+1. You MUST only analyze lines starting with "+" (newly added or changed lines).
+2. Lines starting with "-" are REMOVED code — NEVER flag them.
+3. Lines starting with " " (space) are CONTEXT — use for understanding ONLY, NEVER flag.
+4. You MUST NOT reference, assume, or comment on any code not shown in these diffs.
+5. Every finding MUST cite a specific file name and approximate line number from the diff.
+══════════════════════════════════════════════════════════
+
+Return a JSON array of findings. Maximum ${MAX_FINDINGS_PER_SEVERITY} findings per severity level.
+Use EXACTLY this schema — no extra fields:
+
+[
+  {
+    "severity": "high" | "medium" | "low",
+    "title": "Concise finding title (max 80 chars)",
+    "file": "exact/path/to/file.ext",
+    "line": <integer line number from the diff, or null if uncertain>,
+    "explanation": "What the issue is and why it matters",
+    "suggestion": "Specific fix or code example"
+  }
+]
+
+Severity guide:
+- high:   Immediate risk — security vuln, data loss, crash, or severe degradation
+- medium: Significant issue that should be addressed before merge
+- low:    Minor improvement or optional optimization
+
+Return ONLY a valid JSON array. No markdown code fences, no preamble, no explanation outside the JSON.`;
+
 export class FileReviewAgent {
-  constructor(private readonly client: OpenAI, private readonly model: string) {}
+  constructor(private readonly client: Anthropic, private readonly model: string) {}
 
   async review(
     language: Language,
@@ -44,15 +77,33 @@ export class FileReviewAgent {
     signal?: AbortSignal
   ): Promise<ReviewFinding[]> {
     const reviewable = files.filter((f) => f.patch.trim().length > 0);
+    console.log(`[FileReviewAgent] ${language}: ${reviewable.length}/${files.length} files have patches`);
     if (reviewable.length === 0) return [];
 
+    let categoryErrors = 0;
+
     const results = await Promise.all(
-      CATEGORIES.map((category) =>
-        this.reviewCategory(language, reviewable, category, signal)
-      )
+      CATEGORIES.map(async (category) => {
+        try {
+          return await this.reviewCategory(language, reviewable, category, signal);
+        } catch (err) {
+          if ((err as Error).name === 'AbortError') throw err;
+          if (err instanceof LMAccessError) throw err;
+          categoryErrors++;
+          console.error(`[FileReviewAgent] LM error (${language}/${category}):`, (err as Error).message);
+          return [] as ReviewFinding[];
+        }
+      })
     );
 
-    return results.flat();
+    const findings = results.flat();
+    if (findings.length === 0 && categoryErrors === CATEGORIES.length) {
+      throw new Error(
+        `All review categories failed for ${LANGUAGE_LABELS[language]}. ` +
+        'The AI model may be unavailable — check your ANTHROPIC_API_KEY and network connection.'
+      );
+    }
+    return findings;
   }
 
   private async reviewCategory(
@@ -61,20 +112,25 @@ export class FileReviewAgent {
     category: Category,
     signal?: AbortSignal
   ): Promise<ReviewFinding[]> {
-    const prompt = this.buildPrompt(language, files, category);
+    const userPrompt = this.buildUserPrompt(language, files, category);
 
     try {
-      const response = await this.client.chat.completions.create(
+      const response = await this.client.messages.create(
         {
           model: this.model,
-          messages: [{ role: 'user', content: prompt }],
+          max_tokens: 4096,
+          system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+          messages: [{ role: 'user', content: userPrompt }],
           temperature: 0.2,
         },
         { signal }
       );
 
-      const rawText = response.choices[0]?.message?.content ?? '';
-      return this.parseFindings(rawText, category, language);
+      const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
+      console.log(`[FileReviewAgent] ${language}/${category} raw response (${rawText.length} chars):`, rawText.slice(0, 300));
+      const findings = this.parseFindings(rawText, category, language);
+      console.log(`[FileReviewAgent] ${language}/${category} → ${findings.length} findings`);
+      return findings;
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
 
@@ -87,22 +143,20 @@ export class FileReviewAgent {
       if (
         status === 401 ||
         status === 403 ||
-        /models permission is required/i.test(message) ||
         /invalid api key/i.test(message) ||
-        /incorrect api key/i.test(message) ||
-        /authentication/i.test(message)
+        /authentication/i.test(message) ||
+        /permission/i.test(message)
       ) {
         throw new LMAccessError(
-          'Model access failed. If you are using a GitHub PAT, ensure your account has an active GitHub Copilot subscription. Otherwise, configure a valid OPENAI_API_KEY.'
+          'Model access failed. Ensure ANTHROPIC_API_KEY in your .env is valid and has sufficient permissions.'
         );
       }
 
-      console.error(`[FileReviewAgent] LM error (${language}/${category}):`, (err as Error).message);
-      return [];
+      throw err;
     }
   }
 
-  private buildPrompt(language: Language, files: ChangedFile[], category: Category): string {
+  private buildUserPrompt(language: Language, files: ChangedFile[], category: Category): string {
     const languageLabel = LANGUAGE_LABELS[language];
 
     const diffs = files
@@ -115,42 +169,12 @@ export class FileReviewAgent {
       })
       .join('\n\n');
 
-    return `You are a senior ${languageLabel} engineer performing a pull request code review.
-
-══════════════════════════════════════════════════════════
-CRITICAL SCOPE RULES — STRICTLY ENFORCED:
-1. You MUST only analyze lines starting with "+" (newly added or changed lines).
-2. Lines starting with "-" are REMOVED code — NEVER flag them.
-3. Lines starting with " " (space) are CONTEXT — use for understanding ONLY, NEVER flag.
-4. You MUST NOT reference, assume, or comment on any code not shown in these diffs.
-5. Every finding MUST cite a specific file name and approximate line number from the diff.
-══════════════════════════════════════════════════════════
-
+    return `You are reviewing as a senior ${languageLabel} engineer.
 Review the following changed files for **${category.toUpperCase()}** issues only:
 
 ${diffs}
 
-Return a JSON array of findings. Maximum ${MAX_FINDINGS_PER_SEVERITY} findings per severity level.
-Use EXACTLY this schema — no extra fields:
-
-[
-  {
-    "severity": "high" | "medium" | "low",
-    "title": "Concise finding title (max 80 chars)",
-    "file": "exact/path/to/file.ext",
-    "line": <integer line number from the diff, or null if uncertain>,
-    "explanation": "What the ${category} issue is and why it matters",
-    "suggestion": "Specific fix or code example"
-  }
-]
-
-Severity guide:
-- high:   Immediate risk — security vuln, data loss, crash, or severe ${category} degradation
-- medium: Significant issue that should be addressed before merge
-- low:    Minor improvement or optional optimization
-
-If there are NO ${category} issues in the changed lines, return [].
-Return ONLY a valid JSON array. No markdown code fences, no preamble, no explanation outside the JSON.`;
+If there are NO ${category} issues in the changed lines, return [].`;
   }
 
   private parseFindings(rawText: string, category: Category, language: Language): ReviewFinding[] {

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 import { PRParserService } from '../services/PRParserService';
 import { GitHubPRService } from '../services/GitHubPRService';
 import { ADOPRService } from '../services/ADOPRService';
@@ -22,44 +22,10 @@ function sendSSE(res: Response, event: SSEEvent) {
   res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
-// ─── AI config resolution ─────────────────────────────────────────────────────
-// GitHub Models (models.inference.ai.azure.com) and GitHub Copilot API
-// (api.githubcopilot.com) accept GitHub OAuth tokens directly.
-// When OPENAI_BASE_URL is not set and the token looks like a GitHub token,
-// the server automatically defaults to the Copilot API endpoint.
-
-const GITHUB_TOKEN_PREFIXES = ['ghu_', 'ghp_', 'github_pat_', 'gho_'];
-
-function isGitHubToken(token: string): boolean {
-  return GITHUB_TOKEN_PREFIXES.some(prefix => token.startsWith(prefix));
-}
-
-function resolveAiConfig(req: Request) {
-  const envApiKey = process.env.OPENAI_API_KEY?.trim();
-  const sessionToken = req.session.githubToken?.trim();
-  const model = process.env.AI_MODEL?.trim() || 'gpt-4o';
-
-  let baseURL = process.env.OPENAI_BASE_URL?.trim() || undefined;
-
-  // Auto-detect: if no explicit base URL is configured and the winning token
-  // looks like a GitHub token, default to the GitHub Copilot API endpoint.
-  if (!baseURL) {
-    const candidateKey = envApiKey || sessionToken || '';
-    if (candidateKey && isGitHubToken(candidateKey)) {
-      baseURL = 'https://api.githubcopilot.com';
-    }
-  }
-
-  // GitHub-compatible endpoints accept GitHub tokens directly — prefer the
-  // live session token over a static env key for those endpoints.
-  if (baseURL?.includes('models.inference.ai.azure.com') || baseURL?.includes('githubcopilot.com')) {
-    const apiKey = sessionToken || envApiKey || '';
-    return { apiKey, baseURL, model };
-  }
-
-  // Standard OpenAI-compatible endpoint: prefer explicit API key.
-  const apiKey = envApiKey || sessionToken || '';
-  return { apiKey, baseURL, model };
+function resolveAiConfig() {
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim() ?? '';
+  const model = process.env.AI_MODEL?.trim() || 'claude-sonnet-4-6';
+  return { apiKey, model };
 }
 
 reviewRouter.post('/', async (req: Request, res: Response) => {
@@ -112,23 +78,18 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
     // 2. Review
     sendSSE(res, { type: 'stateChange', state: 'reviewing' });
 
-    const aiConfig = resolveAiConfig(req);
+    const aiConfig = resolveAiConfig();
 
     if (!aiConfig.apiKey) {
       sendSSE(res, {
         type: 'error',
-        message:
-          'AI credentials are not configured. Sign in with GitHub — your OAuth token is used automatically for the Copilot API.',
+        message: 'AI credentials are not configured. Set ANTHROPIC_API_KEY in your .env file.',
       });
       res.end();
       return;
     }
 
-    const client = new OpenAI({
-      apiKey: aiConfig.apiKey,
-      ...(aiConfig.baseURL ? { baseURL: aiConfig.baseURL } : {}),
-    });
-
+    const client = new Anthropic({ apiKey: aiConfig.apiKey });
     const orchestrator = new OrchestratorAgent(client, aiConfig.model);
 
     const onAgentUpdate = (status: AgentStatus) => {
@@ -155,11 +116,19 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
         `${findings.filter((f) => f.severity === 'low').length} low)\n\n` +
         `Be concise, actionable, and mention the most critical concerns if any.`;
 
-      const summaryResp = await client.chat.completions.create(
-        { model: aiConfig.model, messages: [{ role: 'user', content: summaryPrompt }], temperature: 0.3 },
+      const summaryResp = await client.messages.create(
+        {
+          model: aiConfig.model,
+          max_tokens: 512,
+          messages: [{ role: 'user', content: summaryPrompt }],
+          temperature: 0.3,
+        },
         { signal: abortController.signal }
       );
-      summary = summaryResp.choices[0]?.message?.content?.trim() ?? ReportComposer.generateFallbackSummary(findings);
+      summary =
+        summaryResp.content[0]?.type === 'text'
+          ? summaryResp.content[0].text.trim()
+          : ReportComposer.generateFallbackSummary(findings);
     } catch {
       summary = ReportComposer.generateFallbackSummary(findings);
     }
