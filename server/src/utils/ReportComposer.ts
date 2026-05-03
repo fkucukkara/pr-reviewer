@@ -2,7 +2,7 @@ import { type ReviewFinding, type Category, type Severity } from '../../../share
 
 const SEVERITY_ORDER: Severity[] = ['high', 'medium', 'low'];
 const CATEGORY_ORDER: Category[] = [
-  'security', 'performance', 'scale', 'reliability', 'maintainability',
+  'security', 'performance', 'scale', 'reliability', 'maintainability', 'correctness',
 ];
 const MAX_PER_CATEGORY = 10;
 
@@ -14,7 +14,7 @@ const SEVERITY_LABEL: Record<Severity, string> = {
 };
 const CATEGORY_LABEL: Record<Category, string> = {
   security: 'Security', performance: 'Performance', scale: 'Scale',
-  reliability: 'Reliability', maintainability: 'Maintainability',
+  reliability: 'Reliability', maintainability: 'Maintainability', correctness: 'Correctness',
 };
 
 interface ComposeOptions {

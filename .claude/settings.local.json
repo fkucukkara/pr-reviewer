@@ -5,7 +5,8 @@
       "Bash(Get-ChildItem -Path \"c:\\\\Users\\\\Fatih_Kucukkara\\\\source\\\\github\\\\PRReviewer\" -Recurse -Force)",
       "Bash(Select-Object FullName)",
       "Bash(npm install *)",
-      "Bash(npx tsc *)"
+      "Bash(npx tsc *)",
+      "Read(//c/Users/Fatih_Kucukkara/shared/**)"
     ]
   }
 }
