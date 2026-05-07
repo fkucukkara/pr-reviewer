@@ -1,108 +1,108 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { type PRMetadata, type ReviewFinding, type Language, type AgentStatus } from '../../../shared/types';
-import { FileReviewAgent, LMAccessError } from './FileReviewAgent';
+import {
+  LANGUAGE_LABELS,
+  type ParsedPRUrl,
+  type PRMetadata,
+  type ReviewFinding,
+  type AgentStatus,
+} from '../../../shared/types';
+import { ReviewCollector } from '../services/ReviewCollector';
+import { ReportComposer } from '../utils/ReportComposer';
+import { GitHubPRService } from '../services/GitHubPRService';
+import { ADOPRService } from '../services/ADOPRService';
 
-const LANGUAGE_LABELS: Record<Language, string> = {
-  csharp: 'C# / .NET',
-  python: 'Python',
-  angular: 'Angular',
-  react: 'React',
-  typescript: 'TypeScript',
-  javascript: 'JavaScript',
-  other: 'Other',
-};
+/** Strips control characters and quote/escape chars to prevent prompt injection. */
+function sanitizeForPrompt(input: string): string {
+  return input
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/[`"'\\]/g, '')
+    .slice(0, 200)
+    .trim();
+}
 
 export class OrchestratorAgent {
-  private readonly fileReviewAgent: FileReviewAgent;
+  private readonly githubService = new GitHubPRService();
+  private readonly adoService = new ADOPRService();
+  private readonly collector: ReviewCollector;
 
-  constructor(client: Anthropic, model: string) {
-    this.fileReviewAgent = new FileReviewAgent(client, model);
+  constructor(private readonly client: Anthropic, private readonly model: string) {
+    this.collector = new ReviewCollector(client, model);
   }
 
-  async review(
-    prInfo: PRMetadata,
+  /**
+   * Full review pipeline:
+   * 1. Fetch PR metadata and diffs
+   * 2. Collect findings via FileReviewAgents (one per language)
+   * 3. Generate AI executive summary
+   * 4. Compose markdown report
+   */
+  async run(
+    parsed: ParsedPRUrl,
+    githubToken: string | undefined,
+    adoPat: string | undefined,
+    onStateChange: (state: 'fetching' | 'reviewing') => void,
     onAgentUpdate: (status: AgentStatus) => void,
     signal?: AbortSignal
-  ): Promise<ReviewFinding[]> {
-    const reviewable = prInfo.changedFiles.filter((f) => f.patch.trim().length > 0);
+  ): Promise<{ findings: ReviewFinding[]; markdown: string }> {
+    onStateChange('fetching');
+    const prInfo = parsed.platform === 'github'
+      ? await this.githubService.fetchPR(parsed, githubToken!)
+      : await this.adoService.fetchPR(parsed, adoPat!);
 
-    if (reviewable.length === 0) {
-      throw new Error(
-        'No reviewable file changes found in this pull request (binary files or empty diffs only).'
-      );
-    }
+    onStateChange('reviewing');
+    const findings = await this.collector.collect(prInfo, onAgentUpdate, signal);
 
-    const groups = this.groupByLanguage(reviewable);
-    const languages = Object.keys(groups) as Language[];
+    const summary = await this.generateSummary(prInfo, findings, signal);
 
-    // Announce all agents as pending
-    for (const lang of languages) {
-      onAgentUpdate({
-        language: lang,
-        label: LANGUAGE_LABELS[lang],
-        status: 'pending',
-        fileCount: groups[lang].length,
-      });
-    }
+    const languages = [...new Set(prInfo.changedFiles.map((f) => LANGUAGE_LABELS[f.language]))];
+    const markdown = ReportComposer.compose({
+      prTitle: prInfo.title,
+      prUrl: prInfo.url,
+      author: prInfo.author,
+      changedFileCount: prInfo.changedFiles.length,
+      languages,
+      findings,
+      summary,
+      model: this.model,
+    });
 
-    // Dispatch all language groups in parallel
-    let agentErrorCount = 0;
-    const results = await Promise.all(
-      languages.map(async (lang) => {
-        onAgentUpdate({
-          language: lang,
-          label: LANGUAGE_LABELS[lang],
-          status: 'running',
-          fileCount: groups[lang].length,
-        });
-
-        try {
-          const findings = await this.fileReviewAgent.review(lang, groups[lang], signal);
-
-          onAgentUpdate({
-            language: lang,
-            label: LANGUAGE_LABELS[lang],
-            status: 'complete',
-            fileCount: groups[lang].length,
-            findingCount: findings.length,
-          });
-
-          return findings;
-        } catch (err) {
-          if ((err as Error).name === 'AbortError') throw err;
-          if (err instanceof LMAccessError) throw err;
-          agentErrorCount++;
-          console.error(`[OrchestratorAgent] Agent error for ${lang}:`, err);
-          onAgentUpdate({
-            language: lang,
-            label: LANGUAGE_LABELS[lang],
-            status: 'error',
-            fileCount: groups[lang].length,
-            findingCount: 0,
-          });
-          return [];
-        }
-      })
-    );
-
-    const findings = results.flat();
-    if (findings.length === 0 && agentErrorCount > 0 && agentErrorCount === languages.length) {
-      throw new Error(
-        'The AI review failed — all agents encountered errors. ' +
-        'Verify your ANTHROPIC_API_KEY is correct and your network can reach api.anthropic.com.'
-      );
-    }
-    return findings;
+    return { findings, markdown };
   }
 
-  private groupByLanguage(
-    files: PRMetadata['changedFiles']
-  ): Record<Language, PRMetadata['changedFiles']> {
-    return files.reduce<Record<string, PRMetadata['changedFiles']>>((acc, file) => {
-      const lang = file.language;
-      if (!acc[lang]) acc[lang] = [];
-      acc[lang].push(file);
-      return acc;
-    }, {});
+  private async generateSummary(
+    prInfo: PRMetadata,
+    findings: ReviewFinding[],
+    signal?: AbortSignal
+  ): Promise<string> {
+    try {
+      const safePrTitle = sanitizeForPrompt(prInfo.title);
+      const safeAuthor  = sanitizeForPrompt(prInfo.author);
+      const summaryPrompt =
+        `You are a tech lead. Write a 2-3 sentence executive summary of this PR review.\n\n` +
+        `PR: "${safePrTitle}" by @${safeAuthor}\n` +
+        `Changed files: ${prInfo.changedFiles.length}\n` +
+        `Languages: ${[...new Set(prInfo.changedFiles.map((f) => LANGUAGE_LABELS[f.language]))].join(', ')}\n` +
+        `Total findings: ${findings.length} ` +
+        `(${findings.filter((f) => f.severity === 'high').length} high, ` +
+        `${findings.filter((f) => f.severity === 'medium').length} medium, ` +
+        `${findings.filter((f) => f.severity === 'low').length} low)\n\n` +
+        `Be concise, actionable, and mention the most critical concerns if any.`;
+
+      const resp = await this.client.messages.create(
+        {
+          model: this.model,
+          max_tokens: 512,
+          messages: [{ role: 'user', content: summaryPrompt }],
+          temperature: 0.3,
+        },
+        { signal }
+      );
+
+      return resp.content[0]?.type === 'text'
+        ? resp.content[0].text.trim()
+        : ReportComposer.generateFallbackSummary(findings, prInfo.title, prInfo.author);
+    } catch {
+      return ReportComposer.generateFallbackSummary(findings, prInfo.title, prInfo.author);
+    }
   }
 }

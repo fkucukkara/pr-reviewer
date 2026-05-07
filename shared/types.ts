@@ -11,6 +11,16 @@ export type Language =
   | 'javascript'
   | 'other';
 
+export const LANGUAGE_LABELS: Record<Language, string> = {
+  csharp:     'C# / .NET Core',
+  python:     'Python',
+  angular:    'Angular (TypeScript)',
+  react:      'React (TSX/JSX)',
+  typescript: 'TypeScript',
+  javascript: 'JavaScript',
+  other:      'General',
+};
+
 export type Severity = 'high' | 'medium' | 'low';
 
 export type Category =

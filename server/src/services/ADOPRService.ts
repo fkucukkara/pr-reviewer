@@ -59,41 +59,52 @@ export class ADOPRService {
   ): Promise<ChangedFile[]> {
     const head = pr['lastMergeSourceCommit'] as Record<string, unknown>;
     const base = pr['lastMergeTargetCommit'] as Record<string, unknown>;
-    const files: ChangedFile[] = [];
 
-    for (const entry of entries) {
+    const blobEntries = entries.filter((entry) => {
       const item = entry['item'] as Record<string, unknown> | undefined;
-      if (!item || item['gitObjectType'] !== 'blob') continue;
+      return item && item['gitObjectType'] === 'blob';
+    });
 
-      const filename = String(item['path'] ?? '').replace(/^\//, '');
-      const changeType = String(entry['changeType'] ?? 'edit');
-      let patch = '';
+    const CONCURRENCY = 5;
+    const results: ChangedFile[] = [];
 
-      try {
-        const filePath = encodeURIComponent(String(item['path'] ?? ''));
-        const diff = await this.request<Record<string, unknown>>(
-          `${baseUrl}/repositories/${repositoryId}/diffs/commits?api-version=${ADO_API_VERSION}` +
-            `&baseVersionType=commit&baseVersion=${base?.['commitId']}` +
-            `&targetVersionType=commit&targetVersion=${head?.['commitId']}` +
-            `&path=${filePath}`,
-          headers
-        );
-        patch = this.convertDiffToPatch(diff);
-      } catch {
-        // Skip files whose diff cannot be retrieved
-      }
+    for (let i = 0; i < blobEntries.length; i += CONCURRENCY) {
+      const batch = blobEntries.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (entry) => {
+          const item = entry['item'] as Record<string, unknown>;
+          const filename = String(item['path'] ?? '').replace(/^\//, '');
+          const changeType = String(entry['changeType'] ?? 'edit');
+          let patch = '';
 
-      files.push({
-        filename,
-        status: this.mapChangeType(changeType),
-        patch,
-        additions: 0,
-        deletions: 0,
-        language: this.parser.detectLanguage(filename, patch),
-      });
+          try {
+            const filePath = encodeURIComponent(String(item['path'] ?? ''));
+            const diff = await this.request<Record<string, unknown>>(
+              `${baseUrl}/repositories/${repositoryId}/diffs/commits?api-version=${ADO_API_VERSION}` +
+                `&baseVersionType=commit&baseVersion=${base?.['commitId']}` +
+                `&targetVersionType=commit&targetVersion=${head?.['commitId']}` +
+                `&path=${filePath}`,
+              headers
+            );
+            patch = this.convertDiffToPatch(diff);
+          } catch {
+            // Skip files whose diff cannot be retrieved
+          }
+
+          return {
+            filename,
+            status: this.mapChangeType(changeType),
+            patch,
+            additions: 0,
+            deletions: 0,
+            language: this.parser.detectLanguage(filename, patch),
+          } satisfies ChangedFile;
+        })
+      );
+      results.push(...batchResults);
     }
 
-    return files;
+    return results;
   }
 
   private convertDiffToPatch(diff: Record<string, unknown>): string {

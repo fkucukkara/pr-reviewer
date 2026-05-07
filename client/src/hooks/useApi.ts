@@ -88,8 +88,11 @@ export function startReview(
       let value: Uint8Array | undefined;
       try {
         ({ done, value } = await reader.read());
-      } catch {
-        // reader.read() rejects with AbortError when the signal fires mid-stream.
+      } catch (err) {
+        // AbortError is expected when the user cancels — don't surface it as an error.
+        if ((err as Error).name !== 'AbortError') {
+          callbacks.onError((err as Error).message ?? 'Stream read error.');
+        }
         break;
       }
       if (done) break;

@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
 import session from 'express-session';
+import rateLimit from 'express-rate-limit';
 import { authRouter } from './routes/auth';
 import { reviewRouter } from './routes/review';
 
@@ -26,6 +27,41 @@ for (const envPath of [
     dotenv.config({ path: envPath, override: false });
   }
 }
+
+// ─── Startup Validation ───────────────────────────────────────────────────────
+
+const apiKey = process.env.ANTHROPIC_API_KEY?.trim() ?? '';
+if (!apiKey) {
+  console.error('[server] FATAL: ANTHROPIC_API_KEY is not set. All review requests will fail.');
+  console.error('[server] Add ANTHROPIC_API_KEY=sk-ant-... to your .env file and restart.');
+}
+
+const sessionSecret = process.env.SESSION_SECRET ?? '';
+if (!sessionSecret || sessionSecret === 'change-me-in-production') {
+  console.warn('[server] WARNING: SESSION_SECRET is using the default insecure value.');
+  console.warn('[server] Set a strong random SESSION_SECRET in production:');
+  console.warn('[server]   node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"');
+}
+
+// ─── Rate Limiters ────────────────────────────────────────────────────────────
+
+const reviewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many review requests. Please wait a minute and try again.' },
+});
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication requests. Please wait and try again.' },
+});
+
+// ─── App ──────────────────────────────────────────────────────────────────────
 
 const app = express();
 const PORT = parseInt(process.env.PORT ?? '3001', 10);
@@ -54,8 +90,8 @@ app.use(session({
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
-app.use('/auth', authRouter);
-app.use('/api/review', reviewRouter);
+app.use('/auth', authLimiter, authRouter);
+app.use('/api/review', reviewLimiter, reviewRouter);
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok' });

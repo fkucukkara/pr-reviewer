@@ -6,7 +6,11 @@
       "Bash(Select-Object FullName)",
       "Bash(npm install *)",
       "Bash(npx tsc *)",
-      "Read(//c/Users/Fatih_Kucukkara/shared/**)"
+      "Read(//c/Users/Fatih_Kucukkara/shared/**)",
+      "Bash(Get-ChildItem -Recurse -ErrorAction SilentlyContinue)",
+      "Bash(Select-Object -First 30)",
+      "Bash(Format-List FullName)",
+      "Bash(del \"c:\\\\Users\\\\Fatih_Kucukkara\\\\source\\\\github\\\\PRReviewer\\\\server\\\\src\\\\agents\\\\OrchestratorAgent.ts\")"
     ]
   }
 }

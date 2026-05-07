@@ -1,31 +1,15 @@
 import { Router, Request, Response } from 'express';
 import Anthropic from '@anthropic-ai/sdk';
 import { PRParserService } from '../services/PRParserService';
-import { GitHubPRService } from '../services/GitHubPRService';
-import { ADOPRService } from '../services/ADOPRService';
 import { OrchestratorAgent } from '../agents/OrchestratorAgent';
-import { ReportComposer } from '../utils/ReportComposer';
-import type { ReviewRequest, SSEEvent, AgentStatus, ReviewFinding, Language } from '../../../shared/types';
+import type { ReviewRequest, SSEEvent, AgentStatus, ReviewFinding } from '../../../shared/types';
 
 export const reviewRouter = Router();
 
 const parser = new PRParserService();
-const githubService = new GitHubPRService();
-const adoService = new ADOPRService();
-
-const LANGUAGE_LABELS: Record<Language, string> = {
-  csharp: 'C# / .NET', python: 'Python', angular: 'Angular',
-  react: 'React', typescript: 'TypeScript', javascript: 'JavaScript', other: 'Other',
-};
 
 function sendSSE(res: Response, event: SSEEvent) {
   res.write(`data: ${JSON.stringify(event)}\n\n`);
-}
-
-function resolveAiConfig() {
-  const apiKey = process.env.ANTHROPIC_API_KEY?.trim() ?? '';
-  const model = process.env.AI_MODEL?.trim() || 'claude-sonnet-4-6';
-  return { apiKey, model };
 }
 
 reviewRouter.post('/', async (req: Request, res: Response) => {
@@ -43,7 +27,6 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
     return;
   }
 
-  // Validate auth before starting the SSE stream
   if (parsed.platform === 'github' && !req.session.githubToken) {
     res.status(401).json({ error: 'Sign in with GitHub to review GitHub pull requests.' });
     return;
@@ -53,7 +36,14 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
     return;
   }
 
-  // Switch to SSE mode
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim() ?? '';
+  const model  = process.env.AI_MODEL?.trim() || 'claude-sonnet-4-6';
+
+  if (!apiKey) {
+    res.status(500).json({ error: 'AI credentials are not configured. Set ANTHROPIC_API_KEY in your .env file.' });
+    return;
+  }
+
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -64,89 +54,18 @@ reviewRouter.post('/', async (req: Request, res: Response) => {
   req.on('close', () => abortController.abort());
 
   try {
-    // 1. Fetch PR
-    sendSSE(res, { type: 'stateChange', state: 'fetching' });
+    const orchestrator = new OrchestratorAgent(new Anthropic({ apiKey }), model);
 
-    let prInfo;
-    if (parsed.platform === 'github') {
-      prInfo = await githubService.fetchPR(parsed, req.session.githubToken!);
-    } else {
-      const pat = req.session.adoPat ?? body.adoPat!;
-      prInfo = await adoService.fetchPR(parsed, pat);
-    }
-
-    // 2. Review
-    sendSSE(res, { type: 'stateChange', state: 'reviewing' });
-
-    const aiConfig = resolveAiConfig();
-
-    if (!aiConfig.apiKey) {
-      sendSSE(res, {
-        type: 'error',
-        message: 'AI credentials are not configured. Set ANTHROPIC_API_KEY in your .env file.',
-      });
-      res.end();
-      return;
-    }
-
-    const client = new Anthropic({ apiKey: aiConfig.apiKey });
-    const orchestrator = new OrchestratorAgent(client, aiConfig.model);
-
-    const onAgentUpdate = (status: AgentStatus) => {
-      sendSSE(res, { type: 'agentUpdate', agent: status });
-    };
-
-    const findings: ReviewFinding[] = await orchestrator.review(
-      prInfo,
-      onAgentUpdate,
+    const { findings, markdown } = await orchestrator.run(
+      parsed,
+      req.session.githubToken,
+      body.adoPat ?? req.session.adoPat,
+      (state) => sendSSE(res, { type: 'stateChange', state }),
+      (agent: AgentStatus) => sendSSE(res, { type: 'agentUpdate', agent }),
       abortController.signal
     );
 
-    // 3. Generate AI executive summary
-    let summary: string;
-    try {
-      const summaryPrompt =
-        `You are a tech lead. Write a 2-3 sentence executive summary of this PR review.\n\n` +
-        `PR: "${prInfo.title}" by @${prInfo.author}\n` +
-        `Changed files: ${prInfo.changedFiles.length}\n` +
-        `Languages: ${[...new Set(prInfo.changedFiles.map((f) => LANGUAGE_LABELS[f.language]))].join(', ')}\n` +
-        `Total findings: ${findings.length} ` +
-        `(${findings.filter((f) => f.severity === 'high').length} high, ` +
-        `${findings.filter((f) => f.severity === 'medium').length} medium, ` +
-        `${findings.filter((f) => f.severity === 'low').length} low)\n\n` +
-        `Be concise, actionable, and mention the most critical concerns if any.`;
-
-      const summaryResp = await client.messages.create(
-        {
-          model: aiConfig.model,
-          max_tokens: 512,
-          messages: [{ role: 'user', content: summaryPrompt }],
-          temperature: 0.3,
-        },
-        { signal: abortController.signal }
-      );
-      summary =
-        summaryResp.content[0]?.type === 'text'
-          ? summaryResp.content[0].text.trim()
-          : ReportComposer.generateFallbackSummary(findings);
-    } catch {
-      summary = ReportComposer.generateFallbackSummary(findings);
-    }
-
-    // 4. Compose report
-    const languages = [...new Set(prInfo.changedFiles.map((f) => LANGUAGE_LABELS[f.language]))];
-    const markdown = ReportComposer.compose({
-      prTitle: prInfo.title,
-      prUrl: prInfo.url,
-      author: prInfo.author,
-      changedFileCount: prInfo.changedFiles.length,
-      languages,
-      findings,
-      summary,
-      model: aiConfig.model,
-    });
-
-    sendSSE(res, { type: 'report', findings, markdown });
+    sendSSE(res, { type: 'report', findings: findings as ReviewFinding[], markdown });
     res.end();
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
