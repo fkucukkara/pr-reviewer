@@ -10,7 +10,9 @@
       "Bash(Get-ChildItem -Recurse -ErrorAction SilentlyContinue)",
       "Bash(Select-Object -First 30)",
       "Bash(Format-List FullName)",
-      "Bash(del \"c:\\\\Users\\\\Fatih_Kucukkara\\\\source\\\\github\\\\PRReviewer\\\\server\\\\src\\\\agents\\\\OrchestratorAgent.ts\")"
+      "Bash(del \"c:\\\\Users\\\\Fatih_Kucukkara\\\\source\\\\github\\\\PRReviewer\\\\server\\\\src\\\\agents\\\\OrchestratorAgent.ts\")",
+      "Bash(Select-Object -Property FullName)",
+      "Bash(Get-ChildItem -Path 'C:\\\\Users\\\\Fatih_Kucukkara\\\\source\\\\github\\\\PRReviewer\\\\')"
     ]
   }
 }

@@ -30,8 +30,8 @@ Automatically analyzes only the changed lines (diff) across six engineering dime
 │   localhost:5173        │◄──────►│         localhost:3001                           │
 │                         │  SSE   │                                                  │
 │  - PR URL input         │        │  POST /api/review ──► OrchestratorAgent         │
-│  - Auth status bar      │        │    └─► ReviewCollector                          │
-│  - Live agent progress  │        │          └─► FileReviewAgent (×N langs)         │
+│  - Auth status bar      │        │    ├─► FileReviewAgent (×N langs, parallel)     │
+│  - Live agent progress  │        │    └─► SummaryAgent                             │
 │  - Review report        │        │  GET  /auth/github  ──► GitHub OAuth             │
 │                         │        │  POST /auth/ado-pat ──► ADO PAT (session)        │
 └─────────────────────────┘        └──────────┬──────────────────┬────────────────────┘
@@ -46,18 +46,19 @@ Automatically analyzes only the changed lines (diff) across six engineering dime
 
 ```
 routes/review.ts          — HTTP: validate, stream SSE, delegate, done
-  └── OrchestratorAgent   — Pipeline: fetch PR → collect → summarise → compose
-        └── ReviewCollector  — Service: group by language, fan-out, aggregate
-              └── FileReviewAgent (×N languages, parallel)
-                    └── Anthropic Claude API  — 1 call per language, all 6 categories
+  └── OrchestratorAgent   — Pipeline: fetch PR → fan-out reviews → summarise → compose
+        ├── FileReviewAgent (×N languages, parallel)
+        │     └── Anthropic Claude API  — 1 call per language, all 6 categories
+        └── SummaryAgent
+              └── Anthropic Claude API  — 1 call for executive summary
 ```
 
 | Layer | Responsibility |
 |-------|---------------|
 | `review.ts` | HTTP validation, SSE setup, error → event mapping |
-| `OrchestratorAgent` | Multi-step pipeline: PR fetch, findings collection, summary, report |
-| `ReviewCollector` | Groups files by language; dispatches and collects `FileReviewAgent` results |
+| `OrchestratorAgent` | Deterministic pipeline: PR fetch, parallel file reviews, summary, report |
 | `FileReviewAgent` | Single AI call per language; returns structured JSON across all 6 categories |
+| `SummaryAgent` | Single AI call after all findings are collected; generates executive summary |
 
 ---
 
@@ -247,13 +248,13 @@ pr-reviewer/
 │   ├── src/
 │   │   ├── index.ts          # Express app, middleware, rate limiters, startup validation
 │   │   ├── agents/
-│   │   │   ├── OrchestratorAgent.ts  # Pipeline: fetch → collect → summarise → compose
-│   │   │   └── FileReviewAgent.ts    # AI boundary: 1 Claude call per language, all 6 categories
+│   │   │   ├── OrchestratorAgent.ts  # Deterministic pipeline: fetch → fan-out → summarise → compose
+│   │   │   ├── FileReviewAgent.ts    # AI boundary: 1 Claude call per language, all 6 categories
+│   │   │   └── SummaryAgent.ts       # AI boundary: 1 Claude call for executive summary
 │   │   ├── routes/
 │   │   │   ├── auth.ts       # GitHub OAuth + ADO PAT endpoints
 │   │   │   └── review.ts     # Thin HTTP handler: validate, SSE, delegate to OrchestratorAgent
 │   │   ├── services/
-│   │   │   ├── ReviewCollector.ts    # Groups files by language, fans out to FileReviewAgent
 │   │   │   ├── GitHubPRService.ts    # GitHub REST API client (paginated, up to 500 files)
 │   │   │   ├── ADOPRService.ts       # Azure DevOps REST API client (parallel diff fetching)
 │   │   │   └── PRParserService.ts    # URL parser + file extension / language detector
@@ -285,9 +286,9 @@ pr-reviewer/
 
 3. **Language Detection** — `PRParserService` groups files into language families (TypeScript, JavaScript, React, Angular, Python, C#, Other) based on file extensions and import patterns (e.g. Angular component decorators).
 
-4. **Parallel Review** — `ReviewCollector` dispatches one `FileReviewAgent` per language group in parallel. Each agent makes a **single consolidated API call** covering all six review categories at once. The model returns structured JSON keyed by category (`{ security: [...], correctness: [...], ... }`). The static system prompt — which embeds SOLID, KISS, YAGNI, and design pattern guidance — is marked for Anthropic's prompt cache, so subsequent language calls hit the cache instead of re-encoding it.
+4. **Parallel Review** — `OrchestratorAgent` fans out to one `FileReviewAgent` per language group in parallel. Each agent makes a **single consolidated API call** covering all six review categories at once. The model returns structured JSON keyed by category (`{ security: [...], correctness: [...], ... }`). The static system prompt — which embeds SOLID, KISS, YAGNI, and design pattern guidance — is marked for Anthropic's prompt cache, so subsequent language calls hit the cache instead of re-encoding it.
 
-5. **Executive Summary** — Once all findings are collected, `OrchestratorAgent` makes one additional AI call to generate a 2–3 sentence executive summary of the overall review. If this call fails, a fallback summary is derived from the finding counts.
+5. **Executive Summary** — Once all findings are collected, `SummaryAgent` makes one additional AI call to generate a 2–3 sentence executive summary of the overall review. If this call fails, a fallback summary is derived from the finding counts.
 
 6. **Report Composition** — `ReportComposer` deduplicates findings, sorts by severity then category, caps at 10 findings per severity/category bucket, and renders the final Markdown report.
 
